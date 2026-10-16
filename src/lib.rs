@@ -802,9 +802,20 @@ impl<R: ReaderAt + Sync> Bundle<R> {
         Ok(())
     }
 
+    pub fn sled_info(&self) -> impl Iterator<Item = &SledInfo> {
+        self.info.sleds.values()
+    }
+
+    pub fn unhealthy_sleds(&self) -> impl Iterator<Item = (&str, Option<u16>)> {
+        self.info
+            .unhealthy_sleds
+            .iter()
+            .map(|(serial, cubby)| (serial.as_str(), *cubby))
+    }
+
     /// List all sleds shown in the bundle's inventory.
     pub fn sleds<W: Write>(&self, mut out: W) -> Result<()> {
-        let mut by_cubby: Vec<_> = self.info.sleds.values().collect();
+        let mut by_cubby: Vec<_> = self.sled_info().collect();
         by_cubby.sort_by(|a, b| a.cubby.cmp(&b.cubby));
 
         writeln!(
@@ -821,7 +832,7 @@ impl<R: ReaderAt + Sync> Bundle<R> {
             )?;
         }
 
-        let mut unhealthy_by_cubby: Vec<_> = self.info.unhealthy_sleds.iter().collect();
+        let mut unhealthy_by_cubby: Vec<_> = self.unhealthy_sleds().collect();
         unhealthy_by_cubby.sort_by(|(_, a), (_, b)| a.cmp(b));
 
         if !unhealthy_by_cubby.is_empty() {
@@ -833,10 +844,8 @@ impl<R: ReaderAt + Sync> Bundle<R> {
         }
 
         let incomplete: Vec<_> = self
-            .info
-            .sleds
-            .values()
-            .filter(|s| s.services.is_empty() || s.zones.is_empty())
+            .sled_info()
+            .filter(|s| s.is_possibly_unreachable())
             .collect();
 
         if !incomplete.is_empty() {
@@ -1143,7 +1152,7 @@ fn read_sled_serial(sled_info: &str) -> Option<(String, bool)> {
 }
 
 #[derive(PartialEq, Debug)]
-struct SledInfo {
+pub struct SledInfo {
     uuid: String,
     cubby: Option<u16>,
     serial: String,
@@ -1159,7 +1168,30 @@ impl PartialOrd for SledInfo {
 }
 
 impl SledInfo {
-    pub fn matches_patterns(&self, patterns: &[Pattern]) -> bool {
+    pub fn uuid(&self) -> &str {
+        &self.uuid
+    }
+
+    /// The sled's cubby, from `sled_info.json`.
+    pub fn cubby(&self) -> Option<u16> {
+        self.cubby
+    }
+
+    /// The sled's serial, from `sled.txt`.
+    pub fn serial(&self) -> &str {
+        &self.serial
+    }
+
+    /// Whether the sled is a scrimlet, from `sled.txt`.
+    pub fn is_scrimlet(&self) -> bool {
+        self.is_scrimlet
+    }
+
+    pub fn is_possibly_unreachable(&self) -> bool {
+        self.services.is_empty() || self.zones.is_empty()
+    }
+
+    fn matches_patterns(&self, patterns: &[Pattern]) -> bool {
         // Match all sleds if unspecified.
         if patterns.is_empty() {
             return true;
@@ -2464,6 +2496,42 @@ mod tests {
         let mut out = Vec::new();
         bundle.sleds(&mut out).unwrap();
         assert_snapshot!("sleds", String::from_utf8_lossy(&out));
+
+        let sleds: Vec<_> = bundle
+            .sled_info()
+            .map(|sled| {
+                (
+                    sled.uuid(),
+                    sled.cubby(),
+                    sled.serial(),
+                    sled.is_scrimlet(),
+                    sled.is_possibly_unreachable(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            sleds,
+            [
+                (
+                    "690650fd-4f95-4b3a-b2ec-977d47154383",
+                    Some(14),
+                    "BRM03250013",
+                    true,
+                    false
+                ),
+                (
+                    "f589c739-3c4c-4731-8f6f-41c8b2e72f89",
+                    Some(8),
+                    "BRM03250017",
+                    false,
+                    false
+                ),
+            ]
+        );
+        assert_eq!(
+            bundle.unhealthy_sleds().collect::<Vec<_>>(),
+            [("BRM03250666", Some(13))]
+        );
     }
 
     #[test]
@@ -2546,6 +2614,13 @@ mod tests {
         let mut out = Vec::new();
         bundle.sleds(&mut out).unwrap();
         assert_snapshot!("sleds_incomplete_bundle", String::from_utf8_lossy(&out));
+
+        let unreachable: Vec<_> = bundle
+            .sled_info()
+            .filter(|sled| sled.is_possibly_unreachable())
+            .map(|sled| sled.serial())
+            .collect();
+        assert_eq!(unreachable, ["BRM99990001"]);
     }
 
     /// Reading in steps finds the same timestamp as searching the whole start of the file.
