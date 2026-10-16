@@ -428,11 +428,21 @@ impl PendingOutput {
 pub struct BundleFile {
     path: String,
     loc: EntryLoc,
+    modified: Option<Timestamp>,
 }
 
 impl BundleFile {
     pub fn path(&self) -> &str {
         &self.path
+    }
+
+    pub fn size(&self) -> u64 {
+        self.loc.size
+    }
+
+    /// The file's last-modified timestamp in UTC.
+    pub fn modified(&self) -> Option<Timestamp> {
+        self.modified
     }
 }
 
@@ -480,6 +490,7 @@ impl<R: ReaderAt + Sync> Bundle<R> {
                 files.push(BundleFile {
                     path: path.to_string(),
                     loc: EntryLoc::new(record),
+                    modified: entry_mtime(record),
                 });
             }
             Ok(())
@@ -2410,11 +2421,16 @@ mod tests {
         };
 
         let sled_info = file("sled_info.json");
+        assert_eq!(sled_info.size(), fixture("sled_info.json").len() as u64);
         assert_eq!(read_file(&bundle, sled_info), fixture("sled_info.json"));
 
         let log = "rack/34261901-b550-451c-9bd0-3926bb29c40d/sled/690650fd-4f95-4b3a-b2ec-977d47154383/logs/oxz_switch/dendrite/current/oxide-dendrite:default.log";
         let zstd_log = file(&format!("{log}{ZSTD_SUFFIX}"));
         assert_eq!(read_file(&bundle, zstd_log), fixture(log));
+        assert_eq!(
+            zstd_log.modified().unwrap().to_string(),
+            "2025-09-24T06:30:00Z"
+        );
     }
 
     #[test]
