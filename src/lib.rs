@@ -423,6 +423,29 @@ impl PendingOutput {
     }
 }
 
+/// A file in a support bundle, as listed by [`Bundle::files`].
+#[derive(Clone, Debug)]
+pub struct BundleFile {
+    path: String,
+    loc: EntryLoc,
+    modified: Option<Timestamp>,
+}
+
+impl BundleFile {
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn size(&self) -> u64 {
+        self.loc.size
+    }
+
+    /// The file's last-modified timestamp in UTC.
+    pub fn modified(&self) -> Option<Timestamp> {
+        self.modified
+    }
+}
+
 /// An Oxide support bundle.
 pub struct Bundle<R> {
     info: BundleInfo,
@@ -457,6 +480,35 @@ impl<R: ReaderAt + Sync> Bundle<R> {
     pub fn with_exec_jobs(mut self, jobs: NonZeroUsize) -> Self {
         self.exec_jobs = jobs;
         self
+    }
+
+    /// List out every file in the bundle in whatever order they're currently in.
+    pub fn files(&self) -> Result<Vec<BundleFile>> {
+        let mut files = Vec::new();
+        for_each_entry(&self.archive, |path, record| {
+            if !path.ends_with('/') {
+                files.push(BundleFile {
+                    path: path.to_string(),
+                    loc: EntryLoc::new(record),
+                    modified: entry_mtime(record),
+                });
+            }
+            Ok(())
+        })?;
+        Ok(files)
+    }
+
+    pub fn open(&self, file: &BundleFile) -> Result<Box<dyn Read + '_>> {
+        let open = || -> Result<Box<dyn Read + '_>> {
+            let entry = self.archive.get_entry(file.loc.wayfinder)?;
+            let reader = Verifier::new(decompress(entry.reader(), file.loc.method)?, file.loc);
+            // Decode compressed files before opening.
+            if !file.loc.zstd {
+                return Ok(Box::new(reader));
+            }
+            Ok(Box::new(zstd::Decoder::new(reader)?))
+        };
+        open().with_context(|| format!("failed to open file {}", file.path))
     }
 
     /// List all ereports in the archive.
@@ -1602,6 +1654,16 @@ mod tests {
         ]
     }
 
+    fn read_file<R: ReaderAt + Sync>(bundle: &Bundle<R>, file: &BundleFile) -> String {
+        let mut contents = String::new();
+        bundle
+            .open(file)
+            .unwrap()
+            .read_to_string(&mut contents)
+            .unwrap();
+        contents
+    }
+
     fn build_zip(buf: &mut Vec<u8>) -> ZipArchive<Cursor<&[u8]>> {
         build_zip_from(buf, zip_files(), false)
     }
@@ -2341,6 +2403,33 @@ mod tests {
             err.downcast_ref::<io::Error>().map(io::Error::kind),
             Some(io::ErrorKind::InvalidData),
             "{err:#}"
+        );
+    }
+
+    #[test]
+    fn test_files() {
+        let mut buf = Vec::new();
+        let bundle = Bundle::from_archive(build_zip_from(&mut buf, zip_files(), true)).unwrap();
+        let files = bundle.files().unwrap();
+        let file = |path: &str| files.iter().find(|file| file.path() == path).unwrap();
+        let fixture = |path: &str| {
+            let file = zip_files()
+                .into_iter()
+                .find(|file| file.name == path)
+                .unwrap();
+            file.contents.unwrap() + "\n"
+        };
+
+        let sled_info = file("sled_info.json");
+        assert_eq!(sled_info.size(), fixture("sled_info.json").len() as u64);
+        assert_eq!(read_file(&bundle, sled_info), fixture("sled_info.json"));
+
+        let log = "rack/34261901-b550-451c-9bd0-3926bb29c40d/sled/690650fd-4f95-4b3a-b2ec-977d47154383/logs/oxz_switch/dendrite/current/oxide-dendrite:default.log";
+        let zstd_log = file(&format!("{log}{ZSTD_SUFFIX}"));
+        assert_eq!(read_file(&bundle, zstd_log), fixture(log));
+        assert_eq!(
+            zstd_log.modified().unwrap().to_string(),
+            "2025-09-24T06:30:00Z"
         );
     }
 
