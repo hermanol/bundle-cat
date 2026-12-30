@@ -1180,7 +1180,7 @@ impl SledInfo {
 }
 
 #[derive(PartialEq, Debug)]
-struct Ereport {
+pub struct Ereport {
     part: String,
     serial: String,
     restart_id: String,
@@ -1188,7 +1188,23 @@ struct Ereport {
 }
 
 impl Ereport {
-    fn from_path(path: &str) -> Option<Self> {
+    pub fn part(&self) -> &str {
+        &self.part
+    }
+
+    pub fn serial(&self) -> &str {
+        &self.serial
+    }
+
+    pub fn restart_id(&self) -> &str {
+        &self.restart_id
+    }
+
+    pub fn ena(&self) -> u64 {
+        self.ena
+    }
+
+    pub fn from_path(path: &str) -> Option<Self> {
         // ereports/{part-number}-{serial_number}/{restart_id}/{ENA}.json
         if !path.starts_with("ereports") {
             return None;
