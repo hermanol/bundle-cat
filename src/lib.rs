@@ -119,7 +119,7 @@ pub struct LogOutput<'a> {
 }
 
 #[derive(Debug)]
-struct LogFile<'a> {
+pub struct LogFile<'a> {
     path: &'a str,
     sled_uuid: &'a str,
     service: Option<&'a str>,
@@ -128,7 +128,7 @@ struct LogFile<'a> {
 }
 
 impl<'a> LogFile<'a> {
-    fn from_path(path: &'a str) -> Option<Self> {
+    pub fn from_path(path: &'a str) -> Option<Self> {
         // Ignore directories.
         if path.ends_with('/') {
             return None;
@@ -153,6 +153,18 @@ impl<'a> LogFile<'a> {
             zone,
             timestamp,
         })
+    }
+
+    pub fn zone(&self) -> Option<&'a str> {
+        self.zone
+    }
+
+    pub fn service(&self) -> Option<&'a str> {
+        self.service
+    }
+
+    pub fn timestamp(&self) -> Option<i64> {
+        self.timestamp
     }
 
     /// Extract trailing timestamp from paths with a file name like: "oxide-mg-ddm:default.log.1758510604".
